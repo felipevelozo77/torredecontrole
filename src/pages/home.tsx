@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, type FC } from 'react';
 import { initializeApp } from 'firebase/app';
 import { 
   getAuth, 
   signInAnonymously, 
   signInWithCustomToken, 
-  onAuthStateChanged 
+  onAuthStateChanged,
+  type User
 } from 'firebase/auth';
 import { 
   getFirestore, 
@@ -13,7 +14,8 @@ import {
   deleteDoc,
   doc,
   onSnapshot, 
-  Timestamp 
+  Timestamp,
+  type DocumentData
 } from 'firebase/firestore';
 import { 
   BarChart3, 
@@ -27,13 +29,46 @@ import {
   MessageSquare, 
   ClipboardCheck,
   ChevronRight,
-  Info,
-  CheckCircle2,
-  XCircle,
+  Info, 
+  CheckCircle2, 
+  XCircle, 
   Clock
 } from 'lucide-react';
 
+// --- DEFINIÇÃO DE TIPOS E INTERFACES ---
+
+declare global {
+  interface Window {
+    __firebase_config?: string;
+    __app_id?: string;
+    __initial_auth_token?: string;
+  }
+}
+
+interface DailyData {
+  date: string;
+  ingressos: number;
+  gravacao: number;
+  whatsapp: number;
+  pesquisas: number;
+  objecoes: string;
+}
+
+interface HistoryItem extends DailyData {
+  id: string;
+  createdAt?: Timestamp;
+}
+
+interface DashboardStats {
+  totalVendas: number;
+  upsellRate: string;
+  waRate: string;
+  surveyRate: string;
+  lastDay: string;
+}
+
 // --- CONFIGURAÇÃO E INICIALIZAÇÃO ---
+
 const firebaseConfig = JSON.parse(window.__firebase_config || `{"apiKey": "AIzaSyAZLh0lKb3tvjzaq45P_N-pc1mHFMis-bk", "authDomain": "imersao-d8a0b.firebaseapp.com", "projectId": "imersao-d8a0b"}`);
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -42,7 +77,15 @@ const appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'minha-
 
 // --- COMPONENTES AUXILIARES ---
 
-const StatCard = ({ icon: Icon, label, value, color, suffix = "" }) => (
+interface StatCardProps {
+  icon: any;
+  label: string;
+  value: string | number;
+  color: string;
+  suffix?: string;
+}
+
+const StatCard: FC<StatCardProps> = ({ icon: Icon, label, value, color, suffix = "" }) => (
   <div className="bg-white p-5 rounded-2xl border border-slate-100 shadow-sm flex items-center gap-4">
     <div className={`p-3 rounded-xl ${color}`}>
       <Icon size={20} className="text-white" />
@@ -54,7 +97,13 @@ const StatCard = ({ icon: Icon, label, value, color, suffix = "" }) => (
   </div>
 );
 
-const Notification = ({ message, type, onClose }) => (
+interface NotificationProps {
+  message: string;
+  type: 'success' | 'error';
+  onClose: () => void;
+}
+
+const Notification: FC<NotificationProps> = ({ message, type, onClose }) => (
   <div className={`fixed bottom-6 right-6 flex items-center gap-3 px-6 py-4 rounded-2xl shadow-2xl z-50 animate-in slide-in-from-right-10 duration-300 ${
     type === 'success' ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
   }`}>
@@ -66,10 +115,10 @@ const Notification = ({ message, type, onClose }) => (
   </div>
 );
 
-// --- COMPONENTE DE GRÁFICO EM LINHA (PLANO CARTESIANO) ---
+// --- COMPONENTE DE GRÁFICO EM LINHA ---
 
-const LineChart = ({ data }) => {
-  const [hoverIdx, setHoverIdx] = useState(null);
+const LineChart: FC<{ data: HistoryItem[] }> = ({ data }) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   
   if (!data || data.length === 0) return (
     <div className="h-80 w-full flex items-center justify-center text-slate-300 italic border-2 border-dashed border-slate-100 rounded-3xl">
@@ -86,15 +135,15 @@ const LineChart = ({ data }) => {
   const maxVal = Math.max(...data.map(d => Math.max(d.ingressos, d.gravacao, d.whatsapp, d.pesquisas, 5)));
   const stepX = chartWidth / (data.length > 1 ? data.length - 1 : 1);
   
-  const getY = (val) => chartHeight - (val / maxVal) * chartHeight + margin.top;
-  const getX = (idx) => idx * stepX + margin.left;
+  const getY = (val: number) => chartHeight - (val / maxVal) * chartHeight + margin.top;
+  const getX = (idx: number) => idx * stepX + margin.left;
 
-  const getPath = (key) => {
+  const getPath = (key: keyof DailyData) => {
     if (data.length < 2) return "";
-    return data.map((d, i) => `${i === 0 ? 'M' : 'L'} ${getX(i)} ${getY(d[key])}`).join(' ');
+    return data.map((d, i) => `${i === 0 ? 'M' : 'L'} ${getX(i)} ${getY(Number(d[key]))}`).join(' ');
   };
 
-  const metrics = [
+  const metrics: { key: keyof DailyData; color: string; label: string }[] = [
     { key: 'ingressos', color: '#2563eb', label: 'Ingressos' },
     { key: 'gravacao', color: '#fbbf24', label: 'Upsell' },
     { key: 'whatsapp', color: '#10b981', label: 'WhatsApp' },
@@ -105,103 +154,41 @@ const LineChart = ({ data }) => {
     <div className="relative w-full overflow-x-auto pb-4">
       <div style={{ minWidth: width }}>
         <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto overflow-visible select-none">
-          {/* Eixos Cartesianos */}
           <line x1={margin.left} y1={margin.top} x2={margin.left} y2={height - margin.bottom} stroke="#e2e8f0" strokeWidth="2" />
           <line x1={margin.left} y1={height - margin.bottom} x2={width - margin.right} y2={height - margin.bottom} stroke="#e2e8f0" strokeWidth="2" />
 
-          {/* Linhas de Grade Y */}
           {[0, 0.25, 0.5, 0.75, 1].map((tick, i) => (
             <g key={i}>
-              <line 
-                x1={margin.left} 
-                y1={getY(maxVal * tick)} 
-                x2={width - margin.right} 
-                y2={getY(maxVal * tick)} 
-                stroke="#f1f5f9" 
-                strokeDasharray="4"
-              />
+              <line x1={margin.left} y1={getY(maxVal * tick)} x2={width - margin.right} y2={getY(maxVal * tick)} stroke="#f1f5f9" strokeDasharray="4" />
               <text x={margin.left - 10} y={getY(maxVal * tick)} textAnchor="end" alignmentBaseline="middle" className="text-[10px] fill-slate-400 font-bold">
                 {Math.round(maxVal * tick)}
               </text>
             </g>
           ))}
 
-          {/* Desenho das Linhas das Métricas */}
           {metrics.map(m => (
-            <path 
-              key={m.key} 
-              d={getPath(m.key)} 
-              fill="none" 
-              stroke={m.color} 
-              strokeWidth="3" 
-              strokeLinecap="round" 
-              strokeLinejoin="round" 
-              className="transition-all duration-500 opacity-80"
-            />
+            <path key={m.key} d={getPath(m.key)} fill="none" stroke={m.color} strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" className="transition-all duration-500 opacity-80" />
           ))}
 
-          {/* Pontos de Dados e Área de Hover */}
           {data.map((day, idx) => (
             <g key={idx}>
-              {/* Linha Vertical de Foco (Hover) */}
               {hoverIdx === idx && (
-                <line 
-                  x1={getX(idx)} y1={margin.top} 
-                  x2={getX(idx)} y2={height - margin.bottom} 
-                  stroke="#cbd5e1" strokeWidth="1" strokeDasharray="4" 
-                />
+                <line x1={getX(idx)} y1={margin.top} x2={getX(idx)} y2={height - margin.bottom} stroke="#cbd5e1" strokeWidth="1" strokeDasharray="4" />
               )}
-
-              {/* Bolinhas nos pontos */}
               {metrics.map(m => (
-                <circle 
-                  key={m.key}
-                  cx={getX(idx)} 
-                  cy={getY(day[m.key])} 
-                  r={hoverIdx === idx ? "5" : "3"} 
-                  fill="white" 
-                  stroke={m.color} 
-                  strokeWidth="2" 
-                />
+                <circle key={m.key} cx={getX(idx)} cy={getY(Number(day[m.key]))} r={hoverIdx === idx ? 5 : 3} fill="white" stroke={m.color} strokeWidth="2" />
               ))}
-
-              {/* Labels de Data no Eixo X */}
-              <text 
-                x={getX(idx)} 
-                y={height - margin.bottom + 20} 
-                textAnchor="middle" 
-                className={`text-[10px] font-bold ${hoverIdx === idx ? 'fill-blue-600' : 'fill-slate-400'}`}
-              >
+              <text x={getX(idx)} y={height - margin.bottom + 20} textAnchor="middle" className={`text-[10px] font-bold ${hoverIdx === idx ? 'fill-blue-600' : 'fill-slate-400'}`}>
                 {day.date.split('-').reverse().slice(0, 2).join('/')}
               </text>
-
-              {/* Área invisível para capturar o mouse */}
-              <rect 
-                x={getX(idx) - stepX/2} 
-                y={0} 
-                width={stepX} 
-                height={height} 
-                fill="transparent" 
-                onMouseEnter={() => setHoverIdx(idx)}
-                onMouseLeave={() => setHoverIdx(null)}
-                className="cursor-crosshair"
-              />
+              <rect x={getX(idx) - stepX/2} y={0} width={stepX} height={height} fill="transparent" onMouseEnter={() => setHoverIdx(idx)} onMouseLeave={() => setHoverIdx(null)} className="cursor-crosshair" />
             </g>
           ))}
         </svg>
 
-        {/* Tooltip customizado */}
         {hoverIdx !== null && (
-          <div 
-            className="absolute bg-slate-900 text-white p-4 rounded-2xl shadow-2xl z-20 pointer-events-none min-w-[160px] animate-in fade-in zoom-in duration-200"
-            style={{ 
-              left: Math.min(getX(hoverIdx) + 20, width - 180),
-              top: margin.top 
-            }}
-          >
-            <p className="text-[10px] font-black uppercase text-slate-400 border-b border-white/10 pb-2 mb-2 tracking-widest">
-              {data[hoverIdx].date.split('-').reverse().join('/')}
-            </p>
+          <div className="absolute bg-slate-900 text-white p-4 rounded-2xl shadow-2xl z-20 pointer-events-none min-w-[160px] animate-in fade-in zoom-in duration-200" style={{ left: Math.min(getX(hoverIdx) + 20, width - 180), top: margin.top }}>
+            <p className="text-[10px] font-black uppercase text-slate-400 border-b border-white/10 pb-2 mb-2 tracking-widest">{data[hoverIdx].date.split('-').reverse().join('/')}</p>
             <div className="space-y-2">
               {metrics.map(m => (
                 <div key={m.key} className="flex justify-between items-center gap-4">
@@ -209,7 +196,7 @@ const LineChart = ({ data }) => {
                     <div className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: m.color }}></div>
                     <span className="text-[10px] font-bold text-slate-300 uppercase">{m.label}:</span>
                   </div>
-                  <span className="text-xs font-black">{data[hoverIdx][m.key]}</span>
+                  <span className="text-xs font-black">{data[hoverIdx][m.key as keyof DailyData]}</span>
                 </div>
               ))}
             </div>
@@ -223,14 +210,14 @@ const LineChart = ({ data }) => {
 // --- COMPONENTE PRINCIPAL ---
 
 export default function App() {
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [history, setHistory] = useState([]);
-  const [view, setView] = useState('input'); 
-  const [notification, setNotification] = useState(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [history, setHistory] = useState<HistoryItem[]>([]);
+  const [view, setView] = useState<'input' | 'charts'>('input'); 
+  const [notification, setNotification] = useState<{ msg: string; type: 'success' | 'error' } | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
 
-  const [formData, setFormData] = useState({
+  const [formData, setFormData] = useState<DailyData>({
     date: new Date().toISOString().split('T')[0],
     ingressos: 0,
     gravacao: 0,
@@ -239,7 +226,7 @@ export default function App() {
     objecoes: ''
   });
 
-  const showNotice = (msg, type = 'success') => {
+  const showNotice = (msg: string, type: 'success' | 'error' = 'success') => {
     setNotification({ msg, type });
     setTimeout(() => setNotification(null), 4000);
   };
@@ -271,8 +258,8 @@ export default function App() {
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const docs = snapshot.docs.map(doc => ({
         id: doc.id,
-        ...doc.data()
-      })).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+        ...(doc.data() as DocumentData)
+      } as HistoryItem)).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
       setHistory(docs);
     }, (err) => {
       console.error("Erro Firestore:", err);
@@ -281,7 +268,7 @@ export default function App() {
     return () => unsubscribe();
   }, [user]);
 
-  const handleSubmit = async (e) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || isSubmitting) return;
     setIsSubmitting(true);
@@ -296,7 +283,7 @@ export default function App() {
       });
       showNotice("Registro salvo com sucesso!");
       setFormData({ 
-        ...formData, 
+        date: new Date().toISOString().split('T')[0],
         ingressos: 0, 
         gravacao: 0, 
         whatsapp: 0, 
@@ -310,8 +297,10 @@ export default function App() {
     }
   };
 
-  const deleteRecord = async (id) => {
-    if (!window.confirm("Deseja realmente excluir este registro?")) return;
+  const deleteRecord = async (id: string) => {
+    const confirmed = window.confirm("Deseja realmente excluir este registro?");
+    if (!confirmed) return;
+
     try {
       await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'diario', id));
       showNotice("Registro removido.");
@@ -320,7 +309,7 @@ export default function App() {
     }
   };
 
-  const dashboardStats = useMemo(() => {
+  const dashboardStats = useMemo((): DashboardStats | null => {
     if (history.length === 0) return null;
     const totals = history.reduce((acc, curr) => ({
       ingressos: acc.ingressos + curr.ingressos,
@@ -364,8 +353,8 @@ export default function App() {
               <BarChart3 className="text-white" size={24} />
             </div>
             <div>
-              <h1 className="text-xl font-extrabold tracking-tight text-slate-900">TORRE DE CONTROLE</h1>
-              <p className="text-[10px] uppercase font-bold text-slate-400 mt-0.5 tracking-widest">Analytics de Imersão</p>
+              <h1 className="text-xl font-extrabold tracking-tight text-slate-900 leading-none">TORRE DE CONTROLE</h1>
+              <p className="text-[10px] uppercase font-bold text-slate-400 mt-1 tracking-widest leading-none">Analytics de Imersão</p>
             </div>
           </div>
           
@@ -394,7 +383,6 @@ export default function App() {
       <main className="max-w-7xl mx-auto p-4 md:p-8">
         {view === 'input' ? (
           <div className="grid lg:grid-cols-12 gap-8 items-start">
-            {/* Formulário */}
             <section className="lg:col-span-8 bg-white p-8 rounded-3xl shadow-sm border border-slate-200">
               <div className="flex items-center gap-3 mb-8">
                 <div className="w-1 h-8 bg-blue-600 rounded-full"></div>
@@ -421,8 +409,8 @@ export default function App() {
                     </label>
                     <input 
                       type="number" 
-                      value={formData.ingressos} 
-                      onChange={e => setFormData({...formData, ingressos: e.target.value})} 
+                      value={formData.ingressos || ''} 
+                      onChange={e => setFormData({...formData, ingressos: Number(e.target.value)})} 
                       className="w-full bg-slate-50 border-slate-200 border-2 rounded-2xl p-4 focus:border-blue-500 transition-all outline-none font-medium text-lg"
                       required 
                     />
@@ -433,8 +421,8 @@ export default function App() {
                     </label>
                     <input 
                       type="number" 
-                      value={formData.gravacao} 
-                      onChange={e => setFormData({...formData, gravacao: e.target.value})} 
+                      value={formData.gravacao || ''} 
+                      onChange={e => setFormData({...formData, gravacao: Number(e.target.value)})} 
                       className="w-full bg-slate-50 border-slate-200 border-2 rounded-2xl p-4 focus:border-amber-500 transition-all outline-none font-medium text-lg"
                     />
                   </div>
@@ -444,8 +432,8 @@ export default function App() {
                     </label>
                     <input 
                       type="number" 
-                      value={formData.whatsapp} 
-                      onChange={e => setFormData({...formData, whatsapp: e.target.value})} 
+                      value={formData.whatsapp || ''} 
+                      onChange={e => setFormData({...formData, whatsapp: Number(e.target.value)})} 
                       className="w-full bg-slate-50 border-slate-200 border-2 rounded-2xl p-4 focus:border-emerald-500 transition-all outline-none font-medium text-lg"
                     />
                   </div>
@@ -455,8 +443,8 @@ export default function App() {
                     </label>
                     <input 
                       type="number" 
-                      value={formData.pesquisas} 
-                      onChange={e => setFormData({...formData, pesquisas: e.target.value})} 
+                      value={formData.pesquisas || ''} 
+                      onChange={e => setFormData({...formData, pesquisas: Number(e.target.value)})} 
                       className="w-full bg-slate-50 border-slate-200 border-2 rounded-2xl p-4 focus:border-purple-500 transition-all outline-none font-medium text-lg"
                     />
                   </div>
@@ -476,14 +464,13 @@ export default function App() {
                 <button 
                   type="submit" 
                   disabled={isSubmitting}
-                  className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white p-5 rounded-2xl font-bold text-lg shadow-xl shadow-blue-100 flex items-center justify-center gap-3 transition-all"
+                  className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white p-5 rounded-2xl font-bold text-lg shadow-xl shadow-blue-100 flex items-center justify-center gap-3 transition-all active:scale-[0.98]"
                 >
                   {isSubmitting ? <div className="w-6 h-6 border-3 border-white/30 border-t-white rounded-full animate-spin"></div> : <><Save size={24} /> SALVAR REGISTRO</>}
                 </button>
               </form>
             </section>
 
-            {/* Resumo Lateral */}
             <aside className="lg:col-span-4 space-y-6">
               <div className="bg-slate-900 text-white p-8 rounded-3xl shadow-2xl relative overflow-hidden">
                 <h3 className="text-sm font-bold text-slate-400 uppercase tracking-widest mb-6 flex items-center gap-2">
@@ -504,7 +491,7 @@ export default function App() {
                           <span className="text-amber-400">{dashboardStats.upsellRate}%</span>
                         </div>
                         <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                          <div className="h-full bg-amber-400" style={{width: `${dashboardStats.upsellRate}%`}}></div>
+                          <div className="h-full bg-amber-400 transition-all duration-1000" style={{width: `${dashboardStats.upsellRate}%`}}></div>
                         </div>
                       </div>
 
@@ -514,7 +501,7 @@ export default function App() {
                           <span className="text-emerald-400">{dashboardStats.waRate}%</span>
                         </div>
                         <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                          <div className="h-full bg-emerald-500" style={{width: `${dashboardStats.waRate}%`}}></div>
+                          <div className="h-full bg-emerald-500 transition-all duration-1000" style={{width: `${dashboardStats.waRate}%`}}></div>
                         </div>
                       </div>
 
@@ -524,7 +511,7 @@ export default function App() {
                           <span className="text-purple-400">{dashboardStats.surveyRate}%</span>
                         </div>
                         <div className="h-1.5 bg-slate-800 rounded-full overflow-hidden">
-                          <div className="h-full bg-purple-500" style={{width: `${dashboardStats.surveyRate}%`}}></div>
+                          <div className="h-full bg-purple-500 transition-all duration-1000" style={{width: `${dashboardStats.surveyRate}%`}}></div>
                         </div>
                       </div>
                     </div>
@@ -542,7 +529,6 @@ export default function App() {
           </div>
         ) : (
           <div className="space-y-10 animate-in fade-in duration-500">
-            {/* Cartões de Stats */}
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
                <StatCard icon={Users} label="Total Vendas" value={dashboardStats?.totalVendas || 0} color="bg-blue-600" />
                <StatCard icon={Zap} label="Taxa Upsell" value={dashboardStats?.upsellRate || 0} suffix="%" color="bg-amber-500" />
@@ -550,11 +536,10 @@ export default function App() {
                <StatCard icon={ClipboardCheck} label="Engaj. Pesquisa" value={dashboardStats?.surveyRate || 0} suffix="%" color="bg-purple-600" />
             </div>
 
-            {/* Gráfico em Linha (Plano Cartesiano) */}
             <section className="bg-white p-8 rounded-3xl shadow-sm border border-slate-200">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 mb-12">
                 <div>
-                  <h3 className="text-xl font-bold flex items-center gap-2">
+                  <h3 className="text-xl font-bold flex items-center gap-2 text-slate-900">
                     <TrendingUp className="text-blue-600" /> Tendência de Funil (Eixos X/Y)
                   </h3>
                   <p className="text-xs font-medium text-slate-400 mt-1 uppercase tracking-widest">Acompanhamento de longo prazo das métricas diárias</p>
@@ -570,11 +555,10 @@ export default function App() {
               <LineChart data={history} />
             </section>
 
-            {/* Tabela de Histórico */}
             <section className="bg-white rounded-3xl shadow-sm border border-slate-200 overflow-hidden">
               <div className="p-6 border-b border-slate-100 bg-slate-50/50 flex justify-between items-center">
                 <h3 className="font-bold text-slate-900 uppercase tracking-wider text-sm">Histórico Detalhado</h3>
-                <span className="text-[10px] bg-white border border-slate-200 px-3 py-1 rounded-full font-bold text-slate-500">{history.length} REGISTROS</span>
+                <span className="text-[10px] bg-white border border-slate-200 px-3 py-1 rounded-full font-bold text-slate-500 tracking-widest uppercase">{history.length} REGISTROS</span>
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left">
@@ -590,14 +574,14 @@ export default function App() {
                   </thead>
                   <tbody className="divide-y divide-slate-50">
                     {history.slice().reverse().map((day) => (
-                      <tr key={day.id} className="hover:bg-slate-50 transition-colors">
+                      <tr key={day.id} className="hover:bg-slate-50 transition-colors group">
                         <td className="px-6 py-5 font-bold text-slate-900">{day.date.split('-').reverse().join('/')}</td>
                         <td className="px-6 py-5 text-center"><span className="bg-blue-50 text-blue-700 px-3 py-1 rounded-lg font-black text-sm">{day.ingressos}</span></td>
                         <td className="px-6 py-5 text-center font-bold text-amber-600 text-sm">{((day.gravacao/day.ingressos)*100 || 0).toFixed(1)}%</td>
                         <td className="px-6 py-5 text-center font-bold text-emerald-600 text-sm">{((day.whatsapp/day.ingressos)*100 || 0).toFixed(1)}%</td>
                         <td className="px-6 py-5 text-center font-bold text-purple-600 text-sm">{((day.pesquisas/day.ingressos)*100 || 0).toFixed(1)}%</td>
                         <td className="px-6 py-5 text-right">
-                          <button onClick={() => deleteRecord(day.id)} className="p-2 text-slate-300 hover:text-rose-500 transition-all"><Trash2 size={16} /></button>
+                          <button onClick={() => deleteRecord(day.id)} className="p-2 text-slate-300 hover:text-rose-500 hover:bg-rose-50 rounded-xl transition-all"><Trash2 size={16} /></button>
                         </td>
                       </tr>
                     ))}
